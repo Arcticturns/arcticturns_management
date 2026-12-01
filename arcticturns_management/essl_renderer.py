@@ -19,7 +19,7 @@ SETTINGS = {
 
     # Empty = allow any source IP.
     # Add machine location's public IP only if it is stable.
-    "essl_allowed_ips": [],
+    "essl_allowed_ips": ["27.5.94.88"],
 
     # Live Frappe Cloud domain
     "essl_allowed_hosts": ["arctic.m.frappe.cloud"],
