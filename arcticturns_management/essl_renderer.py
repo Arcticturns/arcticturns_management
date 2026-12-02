@@ -1,4 +1,3 @@
-
 import hmac
 import json
 from datetime import datetime, timedelta, timezone
@@ -26,15 +25,16 @@ SETTINGS = {
 
     # Direct device connection: API authentication OFF
     # Do not put real API credentials in source code.
-    "essl_api_key": "70aa0cc1a19de6d",
-    "essl_api_secret": "654bfaf3ff4b364",
+    "essl_api_key": "",
+    "essl_api_secret": "",
     "essl_require_api_auth": False,
 
     # Preserve old working IN/OUT logic
     "essl_use_device_status": False,
 
-    # Debug logging
+    # Temporary diagnostic logging to ERPNext Error Log. Disable after testing.
     "essl_debug": False,
+    "essl_debug_error_log": True,
 }
 
 LOGGER_NAME = "essl_adms"
@@ -358,6 +358,18 @@ class ESSLADMSRenderer(BaseRenderer):
                 f"IP={_client_ip(request)}: {reason}"
             )
 
+            if _cfg("essl_debug_error_log"):
+                frappe.log_error(
+                    title="eSSL Diagnostic - Request Rejected",
+                    message=(
+                        f"Method: {request.method}\n"
+                        f"Path: {path}\n"
+                        f"Serial: {serial_number}\n"
+                        f"Source IP: {_client_ip(request)}\n"
+                        f"Reason: {reason}"
+                    ),
+                )
+
             return Response(
                 "Forbidden",
                 status=403,
@@ -365,6 +377,20 @@ class ESSLADMSRenderer(BaseRenderer):
             )
 
         body_data = request.get_data(as_text=True)
+
+        # Temporary diagnostic: record incoming device requests in Desk Error Log.
+        # Do not store raw biometric payloads; only method, route, and safe metadata.
+        if _cfg("essl_debug_error_log") and request.method == "GET":
+            frappe.log_error(
+                title="eSSL Diagnostic - Device GET Request",
+                message=(
+                    f"Method: {request.method}\n"
+                    f"Path: {path}\n"
+                    f"Serial: {serial_number}\n"
+                    f"Source IP: {_client_ip(request)}\n"
+                    f"Query: {request.args.to_dict()}"
+                ),
+            )
 
         # 2. DEBUG LOGGING
 
@@ -403,6 +429,22 @@ class ESSLADMSRenderer(BaseRenderer):
                 f"received={len(rows)} "
                 f"saved={saved}"
             )
+
+            if _cfg("essl_debug_error_log"):
+                device_ids = sorted({row[1] for row in rows})
+                frappe.log_error(
+                    title="eSSL Diagnostic - ATTLOG POST",
+                    message=(
+                        f"Method: {request.method}\n"
+                        f"Path: {path}\n"
+                        f"Serial: {serial_number}\n"
+                        f"Source IP: {_client_ip(request)}\n"
+                        f"Body length: {len(body_data)}\n"
+                        f"Parsed records: {len(rows)}\n"
+                        f"Device IDs: {device_ids}\n"
+                        f"Saved records: {saved}"
+                    ),
+                )
 
         # 4. DEVICE OPTION HANDSHAKE
 
