@@ -24,7 +24,7 @@ SETTINGS = {
 
     # API authentication is OFF
     "essl_api_key": "70aa0cc1a19de6d",
-    "essl_api_secret": "709a0878d286352",
+    "essl_api_secret": "c006e4e4846dd87",
     "essl_require_api_auth": False,
 
     # Preserve old working IN / OUT logic
