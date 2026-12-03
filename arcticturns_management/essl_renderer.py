@@ -23,8 +23,8 @@ SETTINGS = {
     "essl_allowed_hosts": ["arctic.m.frappe.cloud"],
 
     # API authentication is OFF
-    "essl_api_key": "",
-    "essl_api_secret": "",
+    "essl_api_key": "70aa0cc1a19de6d",
+    "essl_api_secret": "709a0878d286352",
     "essl_require_api_auth": False,
 
     # Preserve old working IN / OUT logic
