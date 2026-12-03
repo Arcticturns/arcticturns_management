@@ -1,5 +1,6 @@
 
 import hmac
+import json
 from datetime import datetime, timedelta, timezone
 from email.utils import formatdate
 
@@ -21,15 +22,16 @@ SETTINGS = {
     # Live Frappe Cloud host
     "essl_allowed_hosts": ["arctic.m.frappe.cloud"],
 
+    # API authentication is OFF
     "essl_api_key": "",
     "essl_api_secret": "",
     "essl_require_api_auth": False,
 
-    # Preserve old IN/OUT alternate logic
+    # Preserve old working IN / OUT logic
     "essl_use_device_status": False,
 
-    # Diagnostic logging
-    "essl_debug": False,
+    # Diagnostics
+    "essl_debug": True,
     "essl_debug_error_log": True,
 }
 
@@ -38,7 +40,7 @@ LOGGER_NAME = "essl_adms"
 IN_STATUS = {"0", "4"}
 OUT_STATUS = {"1", "5"}
 
-# Preserve old working Date Header correction
+# Preserve old local Date Header correction
 DATE_HEADER_SHIFT_MINUTES = 30
 
 
@@ -307,24 +309,28 @@ def save_attlog(rows, serial_number):
 
             checkin.insert(ignore_permissions=True)
 
-            # Commit each successfully saved punch
+            # Commit successfully saved punch
             frappe.db.commit()
-
             saved_count += 1
 
-            frappe.publish_realtime(
-                "list_update",
-                {
-                    "doctype": "Employee Checkin",
-                    "name": checkin.name,
-                },
-                doctype="Employee Checkin",
-            )
+            # Realtime notification should not affect saved count
+            try:
+                frappe.publish_realtime(
+                    "list_update",
+                    {
+                        "doctype": "Employee Checkin",
+                        "name": checkin.name,
+                    },
+                    doctype="Employee Checkin",
+                )
+            except Exception:
+                _log().warning(
+                    f"Realtime notification failed for {checkin.name}"
+                )
 
         except Exception:
 
             frappe.db.rollback()
-
             failed_count += 1
 
             frappe.log_error(
@@ -414,27 +420,16 @@ class ESSLADMSRenderer(BaseRenderer):
         if _cfg("essl_debug"):
 
             _log().info(
-                f"eSSL request: "
-                f"method={request.method}, "
-                f"path={path}, "
-                f"SN={serial_number}, "
-                f"body_length={len(body_data)}"
-            )
-
-        if (
-            _cfg("essl_debug_error_log")
-            and request.method == "GET"
-        ):
-
-            frappe.log_error(
-                title="eSSL Diagnostic - Device GET Request",
-                message=(
-                    f"Method: {request.method}\n"
-                    f"Path: {path}\n"
-                    f"Serial: {serial_number}\n"
-                    f"Source IP: {_client_ip(request)}\n"
-                    f"Query: {request.args.to_dict()}"
-                ),
+                json.dumps(
+                    {
+                        "method": request.method,
+                        "path": path,
+                        "serial": serial_number,
+                        "query": request.args.to_dict(),
+                        "body_length": len(body_data),
+                    },
+                    ensure_ascii=False,
+                )
             )
 
         # 4. ATTLOG UPLOAD
@@ -442,7 +437,7 @@ class ESSLADMSRenderer(BaseRenderer):
         if (
             request.method == "POST"
             and path.endswith("cdata.aspx")
-            and request.args.get("table", "").upper() == "ATTLOG"
+            and (request.args.get("table") or "").upper() == "ATTLOG"
         ):
 
             rows = parse_attlog(body_data)
@@ -458,8 +453,7 @@ class ESSLADMSRenderer(BaseRenderer):
 
             _log().info(
                 f"eSSL ATTLOG received: "
-                f"SN={serial_number}, "
-                f"result={result}"
+                f"SN={serial_number}, result={result}"
             )
 
             if _cfg("essl_debug_error_log"):
