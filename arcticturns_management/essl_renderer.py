@@ -1,5 +1,5 @@
+
 import hmac
-import json
 from datetime import datetime, timedelta, timezone
 from email.utils import formatdate
 
@@ -13,26 +13,22 @@ from werkzeug.wrappers import Response
 # ---------------------------------------------------------------------------
 
 SETTINGS = {
-    # eSSL machine serial number
     "essl_allowed_serials": ["RAG8262800862"],
 
-    # Empty = allow any source IP.
-    # Add machine location's public IP only if it is stable.
+    # Office public IP
     "essl_allowed_ips": ["27.5.94.88"],
 
-    # Live Frappe Cloud domain
+    # Live Frappe Cloud host
     "essl_allowed_hosts": ["arctic.m.frappe.cloud"],
 
-    # Direct device connection: API authentication OFF
-    # Do not put real API credentials in source code.
     "essl_api_key": "",
     "essl_api_secret": "",
     "essl_require_api_auth": False,
 
-    # Preserve old working IN/OUT logic
+    # Preserve old IN/OUT alternate logic
     "essl_use_device_status": False,
 
-    # Temporary diagnostic logging to ERPNext Error Log. Disable after testing.
+    # Diagnostic logging
     "essl_debug": False,
     "essl_debug_error_log": True,
 }
@@ -42,9 +38,7 @@ LOGGER_NAME = "essl_adms"
 IN_STATUS = {"0", "4"}
 OUT_STATUS = {"1", "5"}
 
-# IMPORTANT:
-# Old local code's working 30-minute correction.
-# Do not change this value.
+# Preserve old working Date Header correction
 DATE_HEADER_SHIFT_MINUTES = 30
 
 
@@ -77,9 +71,10 @@ def _conf_set(key, upper=False):
         if str(v).strip()
     }
 
-    return {v.upper() for v in result} if upper else {
-        v.lower() for v in result
-    }
+    if upper:
+        return {v.upper() for v in result}
+
+    return {v.lower() for v in result}
 
 
 # ---------------------------------------------------------------------------
@@ -118,15 +113,17 @@ def _api_auth_ok(request):
 
 
 def check_access(request, serial_number):
-    """Return None if request is allowed, otherwise rejection reason."""
 
     serials = _conf_set(
         "essl_allowed_serials",
         upper=True,
     )
 
-    if not serial_number or serial_number.upper() not in serials:
-        return f"Unknown device ID: {serial_number}"
+    if not serial_number:
+        return "Missing serial number"
+
+    if serial_number.upper() not in serials:
+        return f"Unknown serial number: {serial_number}"
 
     ips = _conf_set("essl_allowed_ips")
 
@@ -195,34 +192,40 @@ def parse_attlog(body_data):
 
     for line in body_data.splitlines():
 
-        if not line.strip():
+        line = line.strip()
+
+        if not line:
             continue
 
-        fields = line.strip().split()
+        fields = line.split()
 
         if len(fields) < 3:
+            _log().warning(
+                f"Invalid ATTLOG row: {line[:200]}"
+            )
             continue
 
         try:
+            user_id = fields[0]
+
             punch_time = datetime.strptime(
                 fields[1] + " " + fields[2],
                 "%Y-%m-%d %H:%M:%S",
             )
 
-        except ValueError:
+            status = fields[3] if len(fields) > 3 else ""
 
-            _log().warning(
-                f"Invalid attendance timestamp: {line}"
+            rows.append(
+                (punch_time, user_id, status)
             )
 
-            continue
+        except (ValueError, IndexError):
 
-        status = fields[3] if len(fields) > 3 else ""
+            _log().warning(
+                f"Invalid attendance row: {line[:200]}"
+            )
 
-        rows.append(
-            (punch_time, fields[0], status)
-        )
-
+    # Process oldest punch first
     rows.sort(key=lambda row: row[0])
 
     return rows
@@ -235,67 +238,76 @@ def parse_attlog(body_data):
 def save_attlog(rows, serial_number):
 
     saved_count = 0
+    duplicate_count = 0
+    unmapped_count = 0
+    failed_count = 0
 
     employee_cache = {}
 
     for punch_time, user_id, status in rows:
 
-        if user_id not in employee_cache:
-
-            employee_cache[user_id] = frappe.db.get_value(
-                "Employee",
-                {
-                    "attendance_device_id": user_id,
-                    "status": "Active",
-                },
-                "name",
-            )
-
-        employee = employee_cache[user_id]
-
-        if not employee:
-
-            _log().warning(
-                f"No active employee mapped for device ID {user_id}"
-            )
-
-            continue
-
-        # Preserve old code's duplicate check.
-        # This also preserves original device punch timestamp.
-        duplicate = frappe.db.exists(
-            "Employee Checkin",
-            {
-                "employee": employee,
-                "device_punch_time": punch_time,
-            },
-        )
-
-        if duplicate:
-            continue
-
         try:
 
+            # Employee mapping
+            if user_id not in employee_cache:
+
+                employee_cache[user_id] = frappe.db.get_value(
+                    "Employee",
+                    {
+                        "attendance_device_id": user_id,
+                        "status": "Active",
+                    },
+                    "name",
+                )
+
+            employee = employee_cache[user_id]
+
+            if not employee:
+
+                unmapped_count += 1
+
+                _log().warning(
+                    f"No active employee mapping for "
+                    f"device user ID: {user_id}"
+                )
+
+                continue
+
+            # Duplicate check
+            duplicate = frappe.db.exists(
+                "Employee Checkin",
+                {
+                    "employee": employee,
+                    "device_punch_time": punch_time,
+                },
+            )
+
+            if duplicate:
+                duplicate_count += 1
+                continue
+
+            # Determine IN / OUT
+            log_type = get_log_type(
+                employee,
+                punch_time,
+                status,
+            )
+
+            # Create Employee Checkin
             checkin = frappe.get_doc(
                 {
                     "doctype": "Employee Checkin",
                     "employee": employee,
                     "time": punch_time,
                     "device_punch_time": punch_time,
-
-                    # Preserve old local code's device ID mapping.
                     "device_id": user_id,
-
-                    "log_type": get_log_type(
-                        employee,
-                        punch_time,
-                        status,
-                    ),
+                    "log_type": log_type,
                 }
             )
 
             checkin.insert(ignore_permissions=True)
 
+            # Commit each successfully saved punch
             frappe.db.commit()
 
             saved_count += 1
@@ -313,12 +325,26 @@ def save_attlog(rows, serial_number):
 
             frappe.db.rollback()
 
+            failed_count += 1
+
             frappe.log_error(
                 frappe.get_traceback(),
                 "eSSL Employee Checkin Import Failed",
             )
 
-    return saved_count
+    result = {
+        "received": len(rows),
+        "saved": saved_count,
+        "duplicates": duplicate_count,
+        "unmapped": unmapped_count,
+        "failed": failed_count,
+    }
+
+    _log().info(
+        f"eSSL ATTLOG result SN={serial_number}: {result}"
+    )
+
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +370,7 @@ class ESSLADMSRenderer(BaseRenderer):
             request.args.get("SN") or ""
         ).strip()
 
-        # 1. DEVICE SECURITY
+        # 1. SECURITY CHECK
 
         reason = check_access(
             request,
@@ -354,11 +380,14 @@ class ESSLADMSRenderer(BaseRenderer):
         if reason:
 
             _log().warning(
-                f"Rejected request SN='{serial_number}' "
-                f"IP={_client_ip(request)}: {reason}"
+                f"Rejected eSSL request: "
+                f"SN={serial_number}, "
+                f"IP={_client_ip(request)}, "
+                f"Reason={reason}"
             )
 
             if _cfg("essl_debug_error_log"):
+
                 frappe.log_error(
                     title="eSSL Diagnostic - Request Rejected",
                     message=(
@@ -376,11 +405,27 @@ class ESSLADMSRenderer(BaseRenderer):
                 content_type="text/plain",
             )
 
+        # 2. READ REQUEST BODY
+
         body_data = request.get_data(as_text=True)
 
-        # Temporary diagnostic: record incoming device requests in Desk Error Log.
-        # Do not store raw biometric payloads; only method, route, and safe metadata.
-        if _cfg("essl_debug_error_log") and request.method == "GET":
+        # 3. DEVICE REQUEST DIAGNOSTICS
+
+        if _cfg("essl_debug"):
+
+            _log().info(
+                f"eSSL request: "
+                f"method={request.method}, "
+                f"path={path}, "
+                f"SN={serial_number}, "
+                f"body_length={len(body_data)}"
+            )
+
+        if (
+            _cfg("essl_debug_error_log")
+            and request.method == "GET"
+        ):
+
             frappe.log_error(
                 title="eSSL Diagnostic - Device GET Request",
                 message=(
@@ -392,23 +437,7 @@ class ESSLADMSRenderer(BaseRenderer):
                 ),
             )
 
-        # 2. DEBUG LOGGING
-
-        if _cfg("essl_debug"):
-
-            _log().info(
-                json.dumps(
-                    {
-                        "method": request.method,
-                        "path": path,
-                        "args": request.args.to_dict(),
-                        "body": body_data[:10000],
-                    },
-                    ensure_ascii=False,
-                )
-            )
-
-        # 3. ATTENDANCE UPLOAD
+        # 4. ATTLOG UPLOAD
 
         if (
             request.method == "POST"
@@ -418,20 +447,23 @@ class ESSLADMSRenderer(BaseRenderer):
 
             rows = parse_attlog(body_data)
 
-            saved = save_attlog(
+            result = save_attlog(
                 rows,
                 serial_number,
             )
 
+            device_ids = sorted({
+                row[1] for row in rows
+            })
+
             _log().info(
-                f"eSSL ATTLOG "
-                f"SN={serial_number} "
-                f"received={len(rows)} "
-                f"saved={saved}"
+                f"eSSL ATTLOG received: "
+                f"SN={serial_number}, "
+                f"result={result}"
             )
 
             if _cfg("essl_debug_error_log"):
-                device_ids = sorted({row[1] for row in rows})
+
                 frappe.log_error(
                     title="eSSL Diagnostic - ATTLOG POST",
                     message=(
@@ -440,13 +472,16 @@ class ESSLADMSRenderer(BaseRenderer):
                         f"Serial: {serial_number}\n"
                         f"Source IP: {_client_ip(request)}\n"
                         f"Body length: {len(body_data)}\n"
-                        f"Parsed records: {len(rows)}\n"
+                        f"Parsed records: {result['received']}\n"
                         f"Device IDs: {device_ids}\n"
-                        f"Saved records: {saved}"
+                        f"Saved records: {result['saved']}\n"
+                        f"Duplicates: {result['duplicates']}\n"
+                        f"Unmapped: {result['unmapped']}\n"
+                        f"Failed: {result['failed']}"
                     ),
                 )
 
-        # 4. DEVICE OPTION HANDSHAKE
+        # 5. DEVICE OPTION HANDSHAKE
 
         if (
             request.method == "GET"
@@ -454,7 +489,7 @@ class ESSLADMSRenderer(BaseRenderer):
             and request.args.get("options") == "all"
         ):
 
-            body = (
+            response_body = (
                 f"GET OPTION FROM: {serial_number}\n"
                 "ErrorDelay=60\n"
                 "Delay=30\n"
@@ -474,20 +509,19 @@ class ESSLADMSRenderer(BaseRenderer):
 
         else:
 
-            body = "OK"
+            response_body = "OK"
 
-        # 5. PRESERVE OLD 30-MINUTE DATE HEADER CORRECTION
-        #
-        # This is intentionally fixed at +30 minutes.
-        # Site Config cannot silently override it.
+        # 6. PRESERVE OLD +30 MINUTES DATE HEADER CORRECTION
 
         shifted = (
             datetime.now(timezone.utc)
-            + timedelta(minutes=DATE_HEADER_SHIFT_MINUTES)
+            + timedelta(
+                minutes=DATE_HEADER_SHIFT_MINUTES
+            )
         )
 
         return Response(
-            body,
+            response_body,
             status=200,
             content_type="text/plain",
             headers={
