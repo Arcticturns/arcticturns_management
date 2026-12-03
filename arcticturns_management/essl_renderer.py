@@ -17,7 +17,7 @@ SETTINGS = {
     "essl_allowed_serials": ["RAG8262800862"],
 
     # Office public IP
-    "essl_allowed_ips": ["27.5.94.88"],
+    "essl_allowed_ips": ["27.5.94.88", "60.243.34.42"],
 
     # Live Frappe Cloud host
     "essl_allowed_hosts": ["arctic.m.frappe.cloud"],
