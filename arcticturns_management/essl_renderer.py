@@ -1,4 +1,3 @@
-
 import hmac
 import json
 from datetime import datetime, timedelta, timezone
@@ -23,8 +22,8 @@ SETTINGS = {
     "essl_allowed_hosts": ["arctic.m.frappe.cloud"],
 
     # API authentication is OFF
-    "essl_api_key": "70aa0cc1a19de6d",
-    "essl_api_secret": "c006e4e4846dd87",
+    "essl_api_key": "",
+    "essl_api_secret": "",
     "essl_require_api_auth": False,
 
     # Preserve old working IN / OUT logic
@@ -417,19 +416,61 @@ class ESSLADMSRenderer(BaseRenderer):
 
         # 3. DEVICE REQUEST DIAGNOSTICS
 
-        if _cfg("essl_debug"):
+        request_info = {
+            "method": request.method,
+            "path": path,
+            "serial": serial_number,
+            "source_ip": _client_ip(request),
+            "query": request.args.to_dict(),
+            "body_length": len(body_data),
+            "table": (request.args.get("table") or "").upper(),
+        }
 
+        if _cfg("essl_debug"):
             _log().info(
-                json.dumps(
-                    {
-                        "method": request.method,
-                        "path": path,
-                        "serial": serial_number,
-                        "query": request.args.to_dict(),
-                        "body_length": len(body_data),
-                    },
-                    ensure_ascii=False,
-                )
+                json.dumps(request_info, ensure_ascii=False)
+            )
+
+        # Log the device's GET OPTION handshake in Error Log.
+        # This is intentionally limited to options=all to avoid noisy logs.
+        if (
+            _cfg("essl_debug_error_log")
+            and request.method == "GET"
+            and path.endswith("cdata.aspx")
+            and request.args.get("options") == "all"
+        ):
+            frappe.log_error(
+                title="eSSL Diagnostic - GET OPTION",
+                message=(
+                    f"Method: {request.method}\n"
+                    f"Path: {path}\n"
+                    f"Serial: {serial_number}\n"
+                    f"Source IP: {_client_ip(request)}\n"
+                    f"Host: {request.host}\n"
+                    f"Query: {request.args.to_dict()}\n"
+                    "Response: HTTP 200 / X-ESSL-Renderer active"
+                ),
+            )
+
+        # Log every POST to cdata.aspx, even if the table is not ATTLOG.
+        # This helps identify whether the device is posting another table.
+        if (
+            _cfg("essl_debug_error_log")
+            and request.method == "POST"
+            and path.endswith("cdata.aspx")
+            and (request.args.get("table") or "").upper() != "ATTLOG"
+        ):
+            frappe.log_error(
+                title="eSSL Diagnostic - Other POST",
+                message=(
+                    f"Method: {request.method}\n"
+                    f"Path: {path}\n"
+                    f"Serial: {serial_number}\n"
+                    f"Source IP: {_client_ip(request)}\n"
+                    f"Host: {request.host}\n"
+                    f"Table: {request.args.get('table') or '(missing)'}\n"
+                    f"Body length: {len(body_data)}"
+                ),
             )
 
         # 4. ATTLOG UPLOAD
