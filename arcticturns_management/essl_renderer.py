@@ -40,7 +40,7 @@ IN_STATUS = {"0", "4"}
 OUT_STATUS = {"1", "5"}
 
 # Preserve old local Date Header correction
-DATE_HEADER_SHIFT_MINUTES = 30
+DATE_HEADER_SHIFT_MINUTES = 0
 
 
 # ---------------------------------------------------------------------------
