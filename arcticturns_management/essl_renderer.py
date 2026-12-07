@@ -533,7 +533,7 @@ class ESSLADMSRenderer(BaseRenderer):
                 "TransFlag=AttLog\tOpLog\tEnrollUser\tChgUser\tEnrollFACE\tChgFACE\n"
                 "Realtime=1\n"
                 "Encrypt=None\n"
-                "TimeZone=5\n"
+                "TimeZone=330\n"
                 "Timeout=60\n"
                 "SyncTime=0\n"
                 "ServerVer=1.0\n"
